@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Для Юли</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 42%, #13060f 0%, #080307 65%, #040103 100%);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas", "Courier New", monospace;
+      user-select: none;
+    }
+    #stage {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 6px;
+    }
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="roseCanvas"></canvas>
+  </div>
+
+  <script>
+    if (window.Telegram && window.Telegram.WebApp) {
+      const tg = window.Telegram.WebApp;
+      tg.ready();
+      tg.expand();
+      if (tg.setHeaderColor) tg.setHeaderColor("#080307");
+      if (tg.setBackgroundColor) tg.setBackgroundColor("#080307");
+    }
+
+    const canvas = document.getElementById("roseCanvas");
+    const ctx = canvas.getContext("2d", { alpha: false });
+
+    function buildPinkPalette() {
+      const stops = [
+        [24, 5, 16],
+        [68, 16, 44],
+        [128, 42, 84],
+        [182, 82, 126],
+        [218, 126, 166],
+        [240, 168, 200]
+      ];
+      const palette = [];
+      const steps = 96;
+      for (let i = 0; i < steps; i++) {
+        const pos = (i / (steps - 1)) * (stops.length - 1);
+        const idx = Math.min(stops.length - 2, Math.floor(pos));
+        const frac = pos - idx;
+        const c0 = stops[idx];
+        const c1 = stops[idx + 1];
+        const r = Math.round(c0[0] + (c1[0] - c0[0]) * frac);
+        const g = Math.round(c0[1] + (c1[1] - c0[1]) * frac);
+        const b = Math.round(c0[2] + (c1[2] - c0[2]) * frac);
+        palette.push(`rgb(${r},${g},${b})`);
+      }
+      return palette;
+    }
+
+    function buildGreenPalette() {
+      const stops = [
+        [12, 34, 18],
+        [24, 68, 34],
+        [46, 112, 56],
+        [78, 152, 84],
+        [116, 188, 116]
+      ];
+      const palette = [];
+      const steps = 48;
+      for (let i = 0; i < steps; i++) {
+        const pos = (i / (steps - 1)) * (stops.length - 1);
+        const idx = Math.min(stops.length - 2, Math.floor(pos));
+        const frac = pos - idx;
+        const c0 = stops[idx];
+        const c1 = stops[idx + 1];
+        const r = Math.round(c0[0] + (c1[0] - c0[0]) * frac);
+        const g = Math.round(c0[1] + (c1[1] - c0[1]) * frac);
+        const b = Math.round(c0[2] + (c1[2] - c0[2]) * frac);
+        palette.push(`rgb(${r},${g},${b})`);
+      }
+      return palette;
+    }
+
+    const PINK_PALETTE = buildPinkPalette();
+    const PINK_LEN = PINK_PALETTE.length;
+    const GREEN_PALETTE = buildGreenPalette();
+    const GREEN_LEN = GREEN_PALETTE.length;
+
+    const RIM_PINK_FRONT = "rgb(244,172,204)";
+    const RIM_PINK_BACK  = "rgb(208,116,158)";
+    const CREASE_RIM     = "rgb(222,138,176)";
+    const RIM_GREEN      = "rgb(128,198,128)";
+
+    const CORE_DEEP = "rgb(38,8,22)";
+    const CORE_MID  = "rgb(116,34,72)";
+    const CORE_HIGH = "rgb(190,84,130)";
+
+    const PHRASE = "yulia I love you ";
+    const CAPTION_TEXT = "✦  ЮЛЯ, Я ЛЮБЛЮ ТЕБЯ  ✦";
+
+    function smoothstep(e0, e1, x) {
+      if (x <= e0) return 0.0;
+      if (x >= e1) return 1.0;
+      const t = (x - e0) / (e1 - e0);
+      return t * t * (3.0 - 2.0 * t);
+    }
+
+    function smootherstep(e0, e1, x) {
+      if (x <= e0) return 0.0;
+      if (x >= e1) return 1.0;
+      const t = (x - e0) / (e1 - e0);
+      return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    }
+
+    function computeSmoothSpinAngle(t, bloomStart, bloomTime, targetSpeed) {
+      if (t <= bloomStart) return 0.0;
+      const activeT = t - bloomStart;
+      const rampDur = bloomTime * 0.85;
+      if (activeT >= rampDur) {
+        return targetSpeed * (0.5 * rampDur + (activeT - rampDur));
+      }
+      const u = activeT / rampDur;
+      const integralU = Math.pow(u, 6) - 3.0 * Math.pow(u, 5) + 2.5 * Math.pow(u, 4);
+      return targetSpeed * rampDur * integralU;
+    }
+
+    let COLS = 110;
+    let ROWS = 52;
+    let CHAR_W = 8;
+    let CHAR_H = 14;
+    let FONT_SIZE = 13;
+    let preGrid = [];
+
+    function setupCanvas() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vw = window.innerWidth - 8;
+      const vh = window.innerHeight - 8;
+
+      const isPortrait = vh > vw;
+      if (isPortrait) {
+        COLS = 84;
+        ROWS = Math.min(72, Math.max(48, Math.round(COLS * (vh / vw) * 0.56)));
+      } else {
+        ROWS = 54;
+        COLS = Math.min(168, Math.max(92, Math.round(ROWS * (vw / vh) * 1.72)));
+      }
+
+      const cellW = vw / COLS;
+      const cellH = vh / (ROWS + 2.4);
+      CHAR_H = Math.max(7, Math.floor(Math.min(cellH, cellW * 1.78)));
+      CHAR_W = CHAR_H * 0.56;
+      FONT_SIZE = Math.max(7, Math.floor(CHAR_H * 0.92));
+
+      const totalW = Math.ceil(COLS * CHAR_W);
+      const totalH = Math.ceil((ROWS + 2.4) * CHAR_H);
+
+      canvas.style.width = totalW + "px";
+      canvas.style.height = totalH + "px";
+      canvas.width = Math.floor(totalW * dpr);
+      canvas.height = Math.floor(totalH * dpr);
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = `600 ${FONT_SIZE}px "JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas", monospace`;
+      ctx.textBaseline = "top";
+
+      const cx = COLS * 0.5;
+      const cy = ROWS * 0.42;
+      const phraseLen = PHRASE.length;
+      preGrid = new Array(ROWS);
+      for (let y = 0; y < ROWS; y++) {
+        const row = new Array(COLS);
+        const dy = y - cy;
+        for (let x = 0; x < COLS; x++) {
+          const dx = x - cx;
+          const pChar = PHRASE[(y * 19 + x) % phraseLen];
+          row[x] = {
+            dx,
+            dy,
+            pChar,
+            mod3: (x + y) % 3,
+            mod4: (x * 3 + y) % 4,
+            mod2: (x + y) % 2
+          };
+        }
+        preGrid[y] = row;
+      }
+    }
+
+    function buildCleanRosePetals(openFactor, spinAngle, breath) {
+      const layersCfg = [
+        [5, 0.94, 0.90, 0.42, 0.028, 0.15, 0.082, -0.02, 0.25],
+        [5, 0.96, 0.73, 0.30, 0.022, 0.40, 0.066,  0.02, 0.88],
+        [3, 1.06, 0.54, 0.18, 0.015, 0.65, 0.048,  0.05, 0.40],
+        [3, 1.12, 0.36, 0.08, 0.008, 0.88, 0.030,  0.08, 1.45]
+      ];
+
+      const twoPi = 2.0 * Math.PI;
+      const pi = Math.PI;
+      const tiltSquash = 0.76;
+      const petals = [];
+      let seedCounter = 1.0;
+
+      for (let l = 0; l < layersCfg.length; l++) {
+        const [count, halfW, rOut, rIn, radShift, baseDepth, pointCurl, zElev, phaseOff] = layersCfg[l];
+        const step = twoPi / count;
+        for (let i = 0; i < count; i++) {
+          const baseAng = -pi + i * step + phaseOff;
+          const depth = baseDepth + i * 0.010;
+          const seed = seedCounter;
+          seedCounter += 1.35;
+
+          const startAt = depth * 0.24;
+          const endAt = Math.min(1.0, 0.76 + depth * 0.24);
+          const layerOpen = smootherstep(startAt, endAt, openFactor);
+
+          const layerBreath = breath * (1.0 - depth * 0.40) * Math.sin(seed + depth * 4.0);
+          const effOpen = Math.min(1.0, Math.max(0.0, layerOpen + layerBreath * 0.025));
+
+          const radScale = depth < 0.55 ? (0.50 + 0.50 * effOpen) : (0.58 + 0.42 * effOpen);
+
+          let curAng = (baseAng + spinAngle + pi) % twoPi;
+          if (curAng < 0) curAng += twoPi;
+          curAng -= pi;
+
+          const sinA = Math.sin(curAng);
+          const cosA = Math.cos(curAng);
+
+          const shift = radShift * effOpen;
+          const rotOx = cosA * shift;
+          const rotOy = sinA * shift * tiltSquash - zElev * (0.65 + 0.35 * effOpen);
+
+          const backFactor = 0.5 * (1.0 - sinA);
+          const frontFactor = 1.0 - backFactor;
+
+          const curROut = rOut * radScale * (1.0 - 0.02 * backFactor);
+          const curRIn = rIn * radScale;
+          const curCurl = pointCurl * (0.18 + 0.82 * effOpen) * Math.pow(frontFactor, 1.45);
+          const curHw = halfW * (0.92 + 0.08 * effOpen) * (1.0 + 0.06 * backFactor);
+          const boundR = curROut + curCurl + Math.abs(rotOx) + Math.abs(rotOy) + 0.16;
+
+          petals.push({
+            curAng,
+            curHw,
+            invHw: 1.0 / curHw,
+            curROut,
+            curRIn,
+            rSpan: curROut - curRIn,
+            rotOx,
+            rotOy,
+            curCurl,
+            backFactor,
+            seed,
+            boundR
+          });
+        }
+      }
+      return petals;
+    }
+
+    function buildCalyxSepals(openFactor, spinAngle) {
+      const sepals = [];
+      const pi = Math.PI;
+      const twoPi = 2.0 * pi;
+      for (let i = 0; i < 5; i++) {
+        const baseAng = -pi + i * (twoPi / 5.0) + 0.35;
+        let curAng = (baseAng + spinAngle + pi) % twoPi;
+        if (curAng < 0) curAng += twoPi;
+        curAng -= pi;
+
+        const sinA = Math.sin(curAng);
+        const cosA = Math.cos(curAng);
+        const frontVis = 0.5 * (1.0 + sinA);
+        const spreadX = cosA * (0.29 + 0.17 * openFactor);
+        const dropY = (0.14 + 0.18 * frontVis) + (0.08 + 0.07 * frontVis) * openFactor;
+        const length = (0.28 + 0.14 * frontVis) * (0.85 + 0.25 * openFactor);
+        const widthBase = 0.075 + 0.018 * frontVis;
+        const curveBend = cosA * (0.045 + 0.035 * openFactor);
+
+        sepals.push({ spreadX, dropY, length, widthBase, curveBend, frontVis });
+      }
+      return sepals;
+    }
+
+    function renderFrame(stemGrow, budGrow, bloomProgress, spinAngle, t) {
+      ctx.fillStyle = "#080307";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const openFactor = smootherstep(0.0, 1.0, bloomProgress) * 0.76;
+      const breath = Math.sin(t * 1.40) * smoothstep(0.5, 1.0, bloomProgress);
+
+      const petals = budGrow > 0.001 ? buildCleanRosePetals(openFactor, spinAngle, breath) : [];
+      const sepals = budGrow > 0.001 ? buildCalyxSepals(openFactor, spinAngle) : [];
+
+      const breathScale = 1.0 + 0.010 * breath;
+      const aspectCorrection = (CHAR_H / CHAR_W) * 0.55;
+      const invScaleX = 1.0 / (COLS * (0.41 + 0.088 * openFactor) * breathScale);
+      const invScaleY = 1.0 / (ROWS * (0.51 + 0.036 * openFactor) * breathScale * aspectCorrection);
+      const invTiltY = 1.0 / 0.76;
+
+      const swayTop = Math.sin(t * 1.05) * 0.012 * smootherstep(0.0, 0.7, bloomProgress);
+
+      // Точка соединения стебля, чашечки и основания бутона:
+      // При закрытом бутоне его нижний край находится около y = 0.45 * 0.50 = 0.225,
+      // поэтому цветоложе плотно стыкуется с основанием бутона с самого начала без зазора!
+      const budBaseY = 0.23 + 0.25 * openFactor;
+      const receptacleY = budBaseY + 0.055;
+      const receptacleRx = (0.105 + 0.052 * openFactor) * budGrow;
+      const receptacleRy = (0.058 + 0.024 * openFactor) * budGrow;
+
+      const stemBottomY = 1.08;
+      // Верхняя точка стебля поднимается снизу вверх до самого цветоложа
+      const stemTopTargetY = receptacleY + receptacleRy * 0.35;
+      const stemCurrentTopY = stemBottomY - (stemBottomY - stemTopTargetY) * stemGrow;
+
+      // Центр самого бутона плавно вырастает из верхушки стебля
+      const budPivotY = receptacleY - 0.02;
+      const budScale = Math.max(0.001, budGrow);
+      const invBudScale = 1.0 / budScale;
+
+      const coreCenterY = -0.08 * (0.65 + 0.35 * openFactor);
+      const coreRx = 0.085 + 0.025 * openFactor;
+      const coreRy = coreRx * 0.76;
+
+      const pi = Math.PI;
+      const twoPi = 2.0 * pi;
+      const halfPi = 0.5 * pi;
+      const degFactor = 180.0 / pi;
+
+      for (let y = 0; y < ROWS; y++) {
+        const rowData = preGrid[y];
+        const drawY = y * CHAR_H;
+
+        for (let x = 0; x < COLS; x++) {
+          const cell = rowData[x];
+          let nx = cell.dx * invScaleX;
+          const ny = cell.dy * invScaleY;
+
+          const flex = Math.max(0.0, (stemBottomY - ny) / (stemBottomY + 0.85));
+          nx -= swayTop * (flex * flex);
+
+          let ch = "";
+          let col = "";
+
+          // --- ФАЗА 2 и 3: Бутон розы, вырастающий из верхушки стебля ---
+          if (budGrow > 0.01) {
+            // Масштабируем координаты бутона относительно его основания (budPivotY),
+            // чтобы при росте бутон распускался прямо из верхушки стебля, а не висел отдельно
+            const bnx = nx * invBudScale;
+            const bny = budPivotY + (ny - budPivotY) * invBudScale;
+
+            let px;
+            if (bny < 0.05) {
+              const taper = (1.0 - openFactor * 0.88) * 0.42 * (0.05 - bny);
+              px = bnx * (1.0 + taper);
+            } else {
+              const cupRound = 0.16 * (bny - 0.05) * (bny - 0.05);
+              px = bnx * (1.0 + cupRound);
+            }
+            const py = bny;
+
+            // 1. Аккуратная спиральная сердцевина
+            const cdx = px / coreRx;
+            const cdy = (py - coreCenterY) / coreRy;
+            const cDistSq = cdx * cdx + cdy * cdy;
+            if (cDistSq <= 1.0) {
+              const cDist = Math.sqrt(cDistSq);
+              const cAng = Math.atan2(cdy, cdx) - spinAngle;
+              const spiralVal = Math.sin(cDist * 11.0 - cAng);
+              if (cDist > 0.86) {
+                ch = Math.abs(cdy) > Math.abs(cdx) ? "-" : (cdx * cdy < 0 ? "/" : "\\");
+                col = RIM_PINK_BACK;
+              } else if (cDist < 0.24) {
+                ch = cell.mod2 === 0 ? "@" : ".";
+                col = CORE_DEEP;
+              } else if (spiralVal > 0.25) {
+                ch = Math.sin(cAng) * Math.cos(cAng) > 0 ? "/" : "\\";
+                col = CORE_HIGH;
+              } else if (spiralVal > -0.35) {
+                ch = cell.mod2 === 0 ? ":" : "u";
+                col = CORE_MID;
+              } else {
+                ch = ".";
+                col = CORE_DEEP;
+              }
+            } else {
+              // 2. Лепестки бокаловидного бутона
+              const distScreen = Math.sqrt(px * px + py * py);
+              let hit = false;
+              let hitU = 0.0;
+              let hitRadPos = 0.0;
+              let hitRimDist = 1.0;
+              let hitTheta = 0.0;
+              let hitCurlZone = 0.0;
+              let hitSeed = 0.0;
+              let hitFrontW = 1.0;
+              let hitBackF = 0.0;
+              let castShadow = 0.0;
+
+              if (distScreen <= 1.28) {
+                for (let i = 0; i < petals.length; i++) {
+                  const p = petals[i];
+                  if (distScreen > p.boundR) continue;
+
+                  const lx = px - p.rotOx;
+                  const ly = (py - p.rotOy) * invTiltY;
+                  const lrSq = lx * lx + ly * ly;
+                  const maxPossible = p.curROut + p.curCurl + 0.07;
+                  if (lrSq > maxPossible * maxPossible) continue;
+
+                  const ltheta = Math.atan2(ly, lx);
+                  let da = (ltheta - p.curAng + pi) % twoPi;
+                  if (da < 0) da += twoPi;
+                  da -= pi;
+                  if (da > p.curHw || da < -p.curHw) continue;
+
+                  const u = da * p.invHw;
+                  const arch = Math.cos(u * halfPi);
+                  if (arch <= 0.0) continue;
+
+                  const lr = Math.sqrt(lrSq);
+                  const cupExp = 0.45 - 0.15 * p.backFactor;
+                  const cup = Math.pow(arch, cupExp);
+                  const frontWeight = Math.pow(1.0 - p.backFactor, 1.5);
+                  const sideTuck = -0.020 * Math.pow(Math.sin(Math.abs(u) * pi), 2.0) * frontWeight;
+                  const petalRuffle = 0.006 * Math.sin(u * pi * 2.0 + p.seed) * Math.pow(frontWeight, 1.8) * Math.pow(arch, 0.9);
+                  const triangularTip = p.curCurl * Math.pow(Math.max(0.0, 1.0 - Math.abs(u) * 1.16), 1.70);
+
+                  const maxR = p.curRIn + p.rSpan * cup + triangularTip + sideTuck + petalRuffle;
+
+                  if (lr <= maxR) {
+                    hit = true;
+                    hitU = u;
+                    hitRimDist = maxR - lr;
+                    hitRadPos = hitRimDist / (p.rSpan > 0.035 ? p.rSpan : 0.035);
+                    hitCurlZone = Math.pow(Math.max(0.0, 1.0 - Math.abs(u) * 1.16), 1.55);
+                    hitSeed = p.seed;
+                    hitFrontW = frontWeight;
+                    hitBackF = p.backFactor;
+                    const slopeOffset = (u > 0 ? -0.24 : 0.24) * Math.pow(Math.abs(u), 0.75) * hitCurlZone * frontWeight;
+                    hitTheta = Math.atan2(ly * 0.76, lx) + slopeOffset;
+                    castShadow = 0.0;
+                  } else {
+                    const overhang = lr - maxR;
+                    if (overhang > 0.0 && overhang < 0.098) {
+                      const sVal = Math.pow(1.0 - overhang * 10.2, 1.20) * 0.96;
+                      if (sVal > castShadow) castShadow = sVal;
+                    }
+                  }
+                }
+              }
+
+              if (hit) {
+                const isBorder = hitRimDist < 0.0170;
+                const lipHighlight = Math.pow(Math.max(0.0, 1.0 - hitRadPos * 1.48), 2.0);
+                const foldLineDist = Math.abs(hitRadPos - 0.13);
+                const isFoldCrease = (
+                  foldLineDist > 0.014 && foldLineDist < 0.031 &&
+                  hitCurlZone > 0.36 && hitFrontW > 0.52 && castShadow < 0.25
+                );
+                const underLipShadow = 0.25 * hitCurlZone * hitFrontW * Math.exp(-Math.pow(hitRadPos - 0.20, 2) * 160.0);
+                const curlCreaseGlow = 0.19 * hitCurlZone * Math.exp(-Math.pow(hitRadPos - 0.12, 2) * 120.0);
+
+                const fanAngle = hitU * (1.0 + 0.35 * (1.0 - hitRadPos));
+                const primaryVeins = Math.sin(fanAngle * 20.0 + hitSeed);
+                const microVeins = Math.sin(fanAngle * 42.0 - hitRadPos * 8.0 + hitSeed * 1.7);
+                const veinRelief = (0.048 * primaryVeins + 0.020 * microVeins) * (0.4 + 0.6 * (1.0 - hitRadPos));
+
+                const lateralDome = Math.cos(hitU * pi * 0.43);
+                const sideWingCurl = 0.12 * Math.pow(Math.sin(Math.abs(hitU) * pi), 2.2) * (1.0 - hitRadPos * 0.7) * hitFrontW;
+                const bowlDepthShade = 0.68 + 0.32 * (1.0 - hitRadPos);
+
+                const keyLight = 0.5 + 0.5 * (-px * 0.46 - py * 0.58);
+                const rimBack = 0.28 * Math.max(0.0, px * 0.32 + py * 0.52);
+
+                let brightness = (
+                  0.11 +
+                  0.53 * lipHighlight * lateralDome +
+                  curlCreaseGlow +
+                  sideWingCurl -
+                  underLipShadow +
+                  0.24 * lateralDome * (keyLight + rimBack) +
+                  veinRelief
+                ) * bowlDepthShade * (1.0 - castShadow);
+
+                if (brightness < 0.03) brightness = 0.03;
+                else if (brightness > 0.97) brightness = 0.97;
+
+                if (isBorder) {
+                  let deg = ((hitTheta + halfPi + hitU * 0.40) * degFactor) % 180.0;
+                  if (deg < 0) deg += 180.0;
+                  if (deg >= 22.5 && deg < 67.5) ch = "\\";
+                  else if (deg >= 67.5 && deg < 112.5) ch = "|";
+                  else if (deg >= 112.5 && deg < 157.5) ch = "/";
+                  else ch = "-";
+                  col = hitBackF < 0.58 ? RIM_PINK_FRONT : RIM_PINK_BACK;
+                } else if (isFoldCrease && cell.mod2 === 0) {
+                  ch = Math.abs(hitU) < 0.25 ? "~" : (hitU < 0 ? "/" : "\\");
+                  col = CREASE_RIM;
+                } else {
+                  if (brightness > 0.76) ch = cell.mod3 !== 0 ? "%" : "u";
+                  else if (brightness > 0.60) ch = (cell.pChar === " " || primaryVeins > 0.55) ? "%" : cell.pChar;
+                  else if (brightness > 0.44) {
+                    if (primaryVeins > 0.68) ch = hitU < 0 ? "(" : ")";
+                    else ch = cell.pChar !== " " ? cell.pChar : "u";
+                  } else if (brightness > 0.27) {
+                    if (primaryVeins < -0.65) ch = ";";
+                    else ch = cell.mod4 === 0 ? "o" : (cell.pChar === " " ? ":" : cell.pChar);
+                  } else if (brightness > 0.13) ch = cell.mod2 === 0 ? ":" : ".";
+                  else ch = ".";
+
+                  const palIdx = Math.floor(Math.pow(brightness, 1.12) * (PINK_LEN - 1));
+                  col = PINK_PALETTE[palIdx];
+                }
+              }
+            }
+          }
+
+          // --- ФАЗА 1 и 2: Прорастающий стебель и зелёная чашечка, плотно соединённая с бутоном ---
+          if (!ch && stemGrow > 0.01 && ny >= (stemCurrentTopY - 0.15) && ny <= stemBottomY && Math.abs(nx) < 0.72) {
+            const budShadow = (budGrow > 0.2 && ny < (receptacleY + 0.03)) ? 0.38 * budGrow : 0.0;
+            let sepalHit = false;
+            let sepalBright = 0.0;
+            let sepalIsEdge = false;
+            let sepalAng = 0.0;
+
+            // Чашелистики раскрываются вместе с появлением бутона
+            if (budGrow > 0.12) {
+              const sepalScale = smoothstep(0.12, 0.95, budGrow);
+              for (let s = 0; s < sepals.length; s++) {
+                const sp = sepals[s];
+                const relX = nx - sp.spreadX * (0.14 + 0.06 * openFactor) * sepalScale;
+                const relY = ny - (receptacleY - 0.035);
+                const dirNorm = Math.sqrt(sp.spreadX * sp.spreadX + sp.dropY * sp.dropY);
+                const ux = sp.spreadX / dirNorm;
+                const uy = sp.dropY / dirNorm;
+
+                const curLen = sp.length * sepalScale;
+                const along = relX * ux + relY * uy;
+                if (along >= 0.0 && along <= curLen) {
+                  const tAlong = along / curLen;
+                  const perp = -relX * uy + relY * ux - sp.curveBend * sepalScale * (tAlong * tAlong);
+                  const halfThick = sp.widthBase * sepalScale * (1.0 - Math.pow(tAlong, 1.35)) * (0.75 + 0.45 * Math.sin(tAlong * pi * 0.75));
+                  if (Math.abs(perp) <= halfThick && halfThick > 0.002) {
+                    sepalHit = true;
+                    const edgeRatio = Math.abs(perp) / halfThick;
+                    const isRim = edgeRatio > 0.74 || tAlong > 0.87;
+                    const rib = 1.0 - edgeRatio * 0.55;
+                    const tipGlow = 0.30 * Math.pow(tAlong, 1.4);
+                    const lightDir = 0.5 + 0.5 * (-nx * 0.5 - (ny - receptacleY) * 0.4);
+                    let bVal = (0.24 + 0.42 * rib * lightDir + tipGlow) * (0.65 + 0.35 * sp.frontVis);
+                    if (along < 0.05) bVal *= (1.0 - budShadow);
+                    if (bVal > sepalBright) {
+                      sepalBright = bVal;
+                      sepalIsEdge = isRim;
+                      sepalAng = Math.atan2(uy, ux);
+                    }
+                  }
+                }
+              }
+            }
+
+            // Цветоложе (зелёная чашечка на верхушке стебля, из которой вырастает бутон)
+            let inReceptacle = false;
+            let rDistSq = 2.0;
+            let rdx = 0.0;
+            let rdy = 0.0;
+            if (budGrow > 0.05 && receptacleRx > 0.005 && receptacleRy > 0.005) {
+              rdx = nx / receptacleRx;
+              rdy = (ny - receptacleY) / receptacleRy;
+              rDistSq = rdx * rdx + rdy * rdy;
+              inReceptacle = rDistSq <= 1.0;
+            }
+
+            // Стебель (растёт снизу от stemBottomY вверх до stemCurrentTopY)
+            let inStem = false;
+            let stemB = 0.0;
+            let stemCh = "|";
+            let stemIsRim = false;
+
+            if (ny >= stemCurrentTopY && ny <= stemBottomY) {
+              // Нормированная координата по полной длине стебля (0 у верхушки, 1 у земли)
+              const fullSpan = Math.max(0.1, stemBottomY - stemTopTargetY);
+              const tStem = Math.min(1.0, Math.max(0.0, (ny - stemTopTargetY) / fullSpan));
+              const stemCenterX = 0.020 * Math.sin(tStem * pi * 1.15);
+              // Верхушка молодого ростка слегка заострена, пока не появился бутон
+              const tipTaper = (ny - stemCurrentTopY) < 0.08 ? Math.max(0.35, (ny - stemCurrentTopY) / 0.08) : 1.0;
+              const stemHalfW = 0.034 * (1.0 - 0.25 * tStem) * tipTaper;
+              const sDx = nx - stemCenterX;
+              const absSdx = Math.abs(sDx);
+
+              const thornSide1 = Math.cos(spinAngle + 0.6);
+              const thornSide2 = Math.cos(spinAngle + 3.7);
+              let inThorn = false;
+
+              if (tStem > 0.26 && tStem < 0.37 && Math.abs(thornSide1) > 0.25) {
+                const tLoc = (tStem - 0.26) / 0.11;
+                const tReach = 0.030 * Math.abs(thornSide1) * (1.0 - Math.abs(tLoc - 0.5) * 2.0);
+                if (thornSide1 > 0 && sDx >= stemHalfW && sDx <= stemHalfW + tReach) {
+                  inThorn = true;
+                  stemCh = tLoc < 0.5 ? "/" : "-";
+                  stemB = 0.66;
+                } else if (thornSide1 < 0 && sDx <= -stemHalfW && sDx >= -(stemHalfW + tReach)) {
+                  inThorn = true;
+                  stemCh = tLoc < 0.5 ? "\\" : "-";
+                  stemB = 0.50;
+                }
+              }
+
+              if (!inThorn && tStem > 0.64 && tStem < 0.75 && Math.abs(thornSide2) > 0.25) {
+                const tLoc = (tStem - 0.64) / 0.11;
+                const tReach = 0.028 * Math.abs(thornSide2) * (1.0 - Math.abs(tLoc - 0.5) * 2.0);
+                if (thornSide2 > 0 && sDx >= stemHalfW && sDx <= stemHalfW + tReach) {
+                  inThorn = true;
+                  stemCh = tLoc < 0.5 ? "/" : "-";
+                  stemB = 0.64;
+                } else if (thornSide2 < 0 && sDx <= -stemHalfW && sDx >= -(stemHalfW + tReach)) {
+                  inThorn = true;
+                  stemCh = tLoc < 0.5 ? "\\" : "-";
+                  stemB = 0.48;
+                }
+              }
+
+              if (absSdx <= stemHalfW || inThorn) {
+                inStem = true;
+                if (!inThorn) {
+                  const cylU = stemHalfW > 0.001 ? (sDx / stemHalfW) : 0.0;
+                  const cylLight = 0.58 - 0.34 * cylU;
+                  const topShade = 0.35 * budGrow * Math.exp(-tStem * 7.5);
+                  const botFade = 1.0 - 0.45 * Math.pow(tStem, 3.0);
+                  stemB = Math.min(1.0, Math.max(0.08, (cylLight - topShade) * botFade));
+
+                  if ((ny - stemCurrentTopY) < 0.03 && budGrow < 0.2) {
+                    stemCh = "^";
+                    stemIsRim = true;
+                  } else if (absSdx > stemHalfW * 0.62) {
+                    stemIsRim = cylU < 0;
+                    stemCh = Math.abs(Math.cos(tStem * pi * 1.15)) > 0.45 ? "|" : (cylU < 0 ? "/" : "\\");
+                  } else {
+                    stemCh = cell.mod2 === 0 ? ":" : "|";
+                  }
+                }
+              }
+            }
+
+            if (sepalHit) {
+              const bVal = Math.min(1.0, Math.max(0.08, sepalBright));
+              if (sepalIsEdge) {
+                let deg = ((sepalAng + halfPi) * degFactor) % 180.0;
+                if (deg < 0) deg += 180.0;
+                if (deg >= 22.5 && deg < 67.5) ch = "\\";
+                else if (deg >= 67.5 && deg < 112.5) ch = "|";
+                else if (deg >= 112.5 && deg < 157.5) ch = "/";
+                else ch = "-";
+                col = RIM_GREEN;
+              } else {
+                if (bVal > 0.68) ch = cell.mod3 !== 0 ? "%" : "v";
+                else if (bVal > 0.46) ch = cell.mod2 === 0 ? "v" : "u";
+                else if (bVal > 0.28) ch = cell.mod4 === 0 ? ":" : ";";
+                else ch = ".";
+                col = GREEN_PALETTE[Math.floor(bVal * (GREEN_LEN - 1))];
+              }
+            } else if (inReceptacle) {
+              const rDist = Math.sqrt(rDistSq);
+              const domeShade = 1.0 - 0.55 * Math.pow(rDist, 1.6);
+              const lightR = 0.5 + 0.5 * (-rdx * 0.5 - rdy * 0.5);
+              const bVal = Math.min(1.0, Math.max(0.08, (0.22 + 0.52 * domeShade * lightR) * (1.0 - budShadow * 0.7)));
+              if (rDist > 0.85) {
+                ch = Math.abs(rdy) > Math.abs(rdx) ? "-" : (rdx * rdy < 0 ? "/" : "\\");
+                col = RIM_GREEN;
+              } else {
+                ch = bVal > 0.48 ? "u" : (cell.mod2 === 0 ? ":" : ".");
+                col = GREEN_PALETTE[Math.floor(bVal * (GREEN_LEN - 1))];
+              }
+            } else if (inStem) {
+              ch = stemCh;
+              col = stemIsRim ? RIM_GREEN : GREEN_PALETTE[Math.floor(stemB * (GREEN_LEN - 1))];
+            }
+          }
+
+          if (ch) {
+            ctx.fillStyle = col;
+            ctx.fillText(ch, x * CHAR_W, drawY);
+          }
+        }
+      }
+
+      // 4. Плавная русская подпись снизу под бутоном
+      const fade = smootherstep(0.45, 1.0, bloomProgress);
+      if (fade > 0.01) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.0);
+        const r = Math.round(24 + (246 - 24) * fade);
+        const g = Math.round(5 + (182 + 24 * pulse - 5) * fade);
+        const b = Math.round(16 + (212 + 20 * pulse - 16) * fade);
+
+        const rLine = Math.round(24 + (162 - 24) * fade);
+        const gLine = Math.round(5 + (66 - 5) * fade);
+        const bLine = Math.round(16 + (108 - 16) * fade);
+
+        const centerX = (COLS * CHAR_W) * 0.5;
+        const line1Y = (ROWS + 0.2) * CHAR_H;
+        const line2Y = (ROWS + 1.25) * CHAR_H;
+
+        ctx.save();
+        ctx.textAlign = "center";
+        const decorLen = Math.min(CAPTION_TEXT.length + 12, COLS - 4);
+        ctx.fillStyle = `rgb(${rLine},${gLine},${bLine})`;
+        ctx.fillText("─".repeat(decorLen), centerX, line1Y);
+
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillText(CAPTION_TEXT, centerX, line2Y);
+        ctx.restore();
+      }
+    }
+
+    setupCanvas();
+    window.addEventListener("resize", setupCanvas);
+
+    // Последовательность фаз роста и распускания:
+    // 0.0 -> 1.8 сек: снизу вверх прорастает зелёный стебель с шипами
+    // 1.5 -> 3.4 сек: на верхушке стебля формируется и наливается закрытый розовый бутон с чашечкой
+    // 3.4 -> 12.9 сек: бутон плавно распускается и начинает вращаться
+    const startTime = performance.now();
+    const stemDur = 1.8;
+    const budStart = 1.5;
+    const budDur = 1.9;
+    const bloomStart = 3.4;
+    const bloomTime = 9.5;
+
+    function loop(now) {
+      const t = (now - startTime) * 0.001;
+
+      const stemGrow = smootherstep(0.0, stemDur, t);
+      const budGrow = smootherstep(budStart, budStart + budDur, t);
+
+      let bloomProgress = 0.0;
+      let spinAngle = 0.0;
+
+      if (t >= bloomStart) {
+        const activeT = t - bloomStart;
+        bloomProgress = Math.min(1.0, activeT / bloomTime);
+        spinAngle = computeSmoothSpinAngle(t, bloomStart, bloomTime, 0.32);
+      }
+
+      renderFrame(stemGrow, budGrow, bloomProgress, spinAngle, t);
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
